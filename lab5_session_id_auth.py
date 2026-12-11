@@ -107,17 +107,32 @@ def rpc_tools_call(name, arguments, rid=3):
     }
 
 
-def find_tool(tools, keywords, required_params=None):
+def describe_tools(tools):
+    """Rappresentazione leggibile di nome/descrizione/parametri di ogni tool, per debug."""
+    lines = []
+    for t in tools:
+        params = sorted((t.get("inputSchema") or {}).get("properties", {}).keys())
+        lines.append(
+            f"      - {t.get('name')!r}: {t.get('description', '')!r} params={params}"
+        )
+    return "\n".join(lines) if lines else "      (nessun tool nella lista)"
+
+
+def find_tool(tools, keywords, required_params=None, any_of_params=None):
     """Individua il tool più adatto cercando le keyword nel nome/descrizione e
-    verificando (se richiesto) che lo schema esponga certi parametri, invece di
-    fare affidamento su un nome di tool hardcoded.
+    verificando (se richiesto) i parametri dello schema, invece di fare
+    affidamento su un nome di tool hardcoded.
 
     tools: lista di oggetti tool da tools/list (ognuno con name/description/inputSchema).
     keywords: termini (case-insensitive) da cercare in nome e descrizione.
-    required_params: parametri che lo schema del tool deve esporre, se indicati.
+    required_params: parametri che lo schema del tool DEVE esporre tutti.
+    any_of_params: gruppi di nomi alternativi di cui lo schema deve avere almeno
+        un membro per gruppo (es. [["username", "user", "account_id"]]), utile
+        quando non si conosce il nome esatto del parametro.
     """
     keywords = [k.lower() for k in keywords]
     required_params = required_params or []
+    any_of_params = any_of_params or []
     candidates = []
     for t in tools:
         name = (t.get("name") or "").lower()
@@ -127,14 +142,20 @@ def find_tool(tools, keywords, required_params=None):
         )
         if required_params and not set(required_params).issubset(schema_params):
             continue
+        if any_of_params and not all(
+            schema_params & set(group) for group in any_of_params
+        ):
+            continue
         score = sum(2 for kw in keywords if kw in name) + sum(
             1 for kw in keywords if kw in desc
         )
-        if score > 0 or (required_params and not keywords):
+        if score > 0 or (not keywords and (required_params or any_of_params)):
             candidates.append((score, t["name"]))
     if not candidates:
         raise RuntimeError(
-            f"Nessun tool trovato per keyword={keywords} required_params={required_params}"
+            f"Nessun tool trovato per keyword={keywords} required_params={required_params} "
+            f"any_of_params={any_of_params}.\n"
+            f"    Tool disponibili ({len(tools)}):\n{describe_tools(tools)}"
         )
     candidates.sort(key=lambda c: c[0], reverse=True)
     best_score = candidates[0][0]
@@ -142,6 +163,30 @@ def find_tool(tools, keywords, required_params=None):
     if len(best) > 1:
         print(f"    [!] Più tool candidati a pari punteggio: {best} -> uso '{best[0]}'")
     return best[0]
+
+
+def list_tools(session, base, api_key, sid):
+    """Recupera la lista dei tool provando prima solo la sessione (il modello di
+    fiducia di questo lab), poi come fallback sessione+token e solo token, così
+    un'eventuale richiesta rifiutata non lascia silenziosamente una lista vuota."""
+    attempts = [
+        ("sid", {"sid": sid}),
+        ("sid+auth", {"sid": sid, "auth": api_key}),
+        ("auth", {"auth": api_key}),
+    ]
+    last_raw = None
+    for label, kwargs in attempts:
+        resp, parsed = mcp(session, base, rpc_tools_list(), **kwargs)
+        tools = parsed.get("result", {}).get("tools", [])
+        if tools:
+            return tools
+        last_raw = (label, resp.status_code, parsed)
+    label, status, parsed = last_raw
+    print(
+        f"    [!] tools/list non ha restituito tool (ultimo tentativo: {label}, "
+        f"HTTP {status}): {json.dumps(parsed)[:300]}"
+    )
+    return []
 
 
 def account_username(session, base, sid, account_tool):
@@ -191,12 +236,19 @@ def main():
 
     # Passo 1bis: enumerazione dei tool ed individuazione dinamica di quelli serviti
     # (account details e delete user), senza nomi hardcoded.
-    _, tools_resp = mcp(s, base, rpc_tools_list(), auth=api_key, sid=my_sid)
-    tools = tools_resp.get("result", {}).get("tools", [])
+    tools = list_tools(s, base, api_key, my_sid)
     print(f"    tool esposti: {[t['name'] for t in tools]}")
-    account_tool = find_tool(tools, ["account", "profile", "me", "whoami"])
+    # Il tool "account details" non richiede parametri (restituisce l'identità
+    # legata alla sessione corrente), quindi qui si cerca solo per keyword.
+    # Keyword tenute specifiche (niente "user"/"me" generici) per non confondersi
+    # con il tool di delete, che contiene "user" nel nome.
+    account_tool = find_tool(
+        tools, ["account", "profile", "whoami", "detail", "info"]
+    )
     delete_tool = find_tool(
-        tools, ["delete", "remove", "user"], required_params=["username"]
+        tools,
+        ["delete", "remove", "ban", "user", "account"],
+        any_of_params=[["username", "user", "account_id", "id"]],
     )
     print(f"    tool individuati: account='{account_tool}' delete='{delete_tool}'")
 
