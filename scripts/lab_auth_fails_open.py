@@ -7,9 +7,6 @@ Obiettivo: eliminare l'utente carlos sfruttando la gestione fail-open dei token 
 Vulnerabilità: quando il server riceve un Bearer token non valido,
 invece di rifiutare la richiesta ricade su un'identità staff di default,
 esponendo i tool riservati (list_users, delete_user).
-
-Uso:
-    python lab4_auth_fails_open.py https://<ID>.web-security-academy.net
 """
 
 import argparse

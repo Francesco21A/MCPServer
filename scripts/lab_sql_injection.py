@@ -9,9 +9,6 @@ Vulnerabilità: il tool che elenca i prodotti per categoria inserisce il paramet
 stringa "category" nella query SQL senza sanificazione, risultando vulnerabile a
 UNION-based SQL injection. Il tool viene individuato dinamicamente via tools/list
 cercando il parametro 'category' nello schema.
-
-Uso:
-    python lab1_sql_injection.py https://<ID>.web-security-academy.net
 """
 
 import argparse

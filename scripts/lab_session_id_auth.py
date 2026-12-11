@@ -7,10 +7,6 @@ Obiettivo: eliminare l'utente carlos sfruttando session ID sequenziali e prevedi
 Vulnerabilità: il server verifica il token solo durante initialize e si affida esclusivamente all'header
 Mcp-Session-Id per le richieste successive. Essendo gli identificativi di sessione sequenziali,
 è possibile individuare quello di un altro utente senza possederne le credenziali.
-
-Uso:
-    python lab5_session_id_auth.py https://<ID>.web-security-academy.net
-    (opzione --range N: quanti ID verificare sotto il proprio, default 100)
 """
 
 import argparse
