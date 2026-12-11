@@ -173,20 +173,68 @@ def extract_tool_names(text):
     return set(re.findall(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", text or ""))
 
 
-def find_tool_or_hidden(tools, instructions, keywords, required_params=None, any_of_params=None):
-    """Come find_tool, ma se nessun tool esposto da tools/list combacia, prova a
-    individuare un tool nascosto citato nel testo di 'instructions' (initialize),
-    scegliendo tra gli identificatori lì presenti quello con più keyword nel nome.
-    Non può verificare lo schema di un tool nascosto (non è nella lista), quindi
-    il controllo required_params/any_of_params si applica solo ai tool visibili."""
+def error_signature(parsed, probed_name):
+    """Forma strutturale (tipo di errore, codice JSON-RPC, messaggio con il nome
+    del tool rimosso) di una risposta tools/call, per poterla confrontare con
+    quella di un nome di tool sicuramente inesistente senza indovinare il testo
+    esatto usato da QUESTO server per dire 'tool sconosciuto'."""
+    err = parsed.get("error")
+    result = parsed.get("result")
+    if err:
+        kind, code = "error", err.get("code")
+        msg = (err.get("message") or "").lower().replace(probed_name.lower(), "<tool>")
+    elif result and result.get("isError"):
+        kind, code = "isError", None
+        msg = tool_text(parsed).lower().replace(probed_name.lower(), "<tool>")
+    else:
+        kind, code, msg = "ok", None, ""
+    return (kind, code, msg)
+
+
+def get_unknown_tool_baseline(session, base, sid):
+    """Chiama un nome di tool sicuramente inventato per scoprire dal vivo, su
+    QUESTO server, come si presenta la risposta 'tool sconosciuto' — invece di
+    assumere un testo fisso come 'not found' (che darebbe falsi positivi: un
+    tool esistente ma chiamato su un utente inesistente può rispondere anch'esso
+    con qualcosa tipo 'User not found')."""
+    bogus_name = "definitely_not_a_real_tool_zzz123"
+    _, parsed = mcp(session, base, rpc_tools_call(bogus_name, {}, rid=98), sid=sid)
+    return error_signature(parsed, bogus_name)
+
+
+def probe_tool_exists(session, base, sid, name, baseline, probe_args=None):
+    """Prova a chiamare 'name' con argomenti minimi (mai per eseguire l'azione
+    reale) e confronta la forma della risposta con la baseline 'tool
+    sconosciuto': se è identica, il tool non esiste; se è diversa (es. errore
+    sul parametro, o nessun errore), il server lo ha riconosciuto -> esiste."""
+    _, parsed = mcp(session, base, rpc_tools_call(name, probe_args or {}, rid=99), sid=sid)
+    return error_signature(parsed, name) != baseline
+
+
+def find_tool_or_hidden(
+    tools,
+    instructions,
+    keywords,
+    required_params=None,
+    any_of_params=None,
+    probe=None,
+    known_candidates=None,
+):
+    """Come find_tool, ma se nessun tool esposto da tools/list combacia prova,
+    in ordine: (1) un nome nascosto citato nel testo di 'instructions' di
+    initialize; (2) se instructions non aiuta (es. vuoto, come qui) e viene
+    fornita una funzione 'probe' più una lista di candidati plausibili,
+    verifica dal vivo — senza eseguire l'azione reale — se uno di quei nomi
+    esiste davvero sul server, invece di chiamarlo alla cieca.
+    """
     try:
         return find_tool(tools, keywords, required_params, any_of_params)
     except RuntimeError as exc:
-        hidden_names = extract_tool_names(instructions)
         visible_names = {t.get("name") for t in tools}
-        candidates = hidden_names - visible_names
+
+        hidden_names = extract_tool_names(instructions) - visible_names
         scored = sorted(
-            candidates,
+            hidden_names,
             key=lambda n: sum(2 for kw in keywords if kw in n.lower()),
             reverse=True,
         )
@@ -197,9 +245,21 @@ def find_tool_or_hidden(tools, instructions, keywords, required_params=None, any
                 f"trovato nelle instructions di initialize: {instructions!r}"
             )
             return scored[0]
+
+        if probe and known_candidates:
+            for name in known_candidates:
+                if name in visible_names:
+                    continue
+                if probe(name):
+                    print(
+                        f"    [!] instructions vuote/inutili: verificato dal vivo (probe "
+                        f"non distruttiva) che il tool nascosto '{name}' esiste -> lo uso"
+                    )
+                    return name
+
         raise RuntimeError(
-            f"{exc}\n    Nessun nome plausibile nemmeno nelle instructions di "
-            f"initialize ({instructions!r})."
+            f"{exc}\n    Nessun nome plausibile nelle instructions di initialize "
+            f"({instructions!r}) né tra i candidati noti verificati dal vivo."
         ) from exc
 
 
@@ -289,11 +349,31 @@ def main():
     account_tool = find_tool_or_hidden(
         tools, instructions, ["account", "profile", "whoami", "detail", "info"]
     )
+    # Candidati noti dal nostro stesso report (lab 1-4 sullo stesso server
+    # "shop-mcp"): usati solo come lista da VERIFICARE dal vivo con una probe
+    # non distruttiva quando tools/list e le instructions non bastano, mai
+    # chiamati alla cieca.
+    known_delete_candidates = [
+        "delete_user", "remove_user", "delete_customer", "remove_customer",
+        "ban_user", "delete_account",
+    ]
+    unknown_baseline = get_unknown_tool_baseline(s, base, my_sid)
     delete_tool = find_tool_or_hidden(
         tools,
         instructions,
         ["delete", "remove", "ban", "user", "account"],
         any_of_params=[["username", "user", "account_id", "id"]],
+        # Niente argomenti vuoti: se "username" fosse opzionale con default
+        # "il proprio account" (come update_email nel Lab 2), una probe con {}
+        # rischierebbe di cancellare per sbaglio l'account con cui si è loggati.
+        # Si passa quindi un nome utente chiaramente inesistente: se il tool
+        # esiste ma l'utente non c'è, l'errore resta "utente non trovato" e
+        # non tocca nessun account reale.
+        probe=lambda name: probe_tool_exists(
+            s, base, my_sid, name, unknown_baseline,
+            probe_args={"username": "__probe_nonexistent_user__"},
+        ),
+        known_candidates=known_delete_candidates,
     )
     print(f"    tool individuati: account='{account_tool}' delete='{delete_tool}'")
 
