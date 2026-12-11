@@ -3,7 +3,7 @@ import re
 
 
 def parse_mcp(resp):
-    """Estrae il payload JSON-RPC dalla risposta (JSON o SSE)."""
+    """Extract the JSON-RPC payload from the response (JSON or SSE)."""
     text = resp.text
     data_lines = [l[5:].strip() for l in text.splitlines() if l.startswith("data:")]
     payload = data_lines[-1] if data_lines else text
@@ -14,7 +14,7 @@ def parse_mcp(resp):
 
 
 def tool_text(parsed):
-    """Restituisce il testo dei contenuti o l'errore JSON-RPC."""
+    """Return the content text or the JSON-RPC error."""
     res = parsed.get("result")
     if res and "content" in res:
         return "\n".join(c.get("text", "") for c in res["content"])
@@ -22,17 +22,17 @@ def tool_text(parsed):
 
 
 def web_login(session, base, username, password):
-    """Esegue l'autenticazione web gestendo il token CSRF."""
+    """Perform web authentication handling the CSRF token."""
     page = session.get(base + "/login").text
     m = re.search(r'name="csrf" value="([^"]+)"', page)
     if not m:
-        raise RuntimeError("Token CSRF non trovato nella pagina di login")
+        raise RuntimeError("CSRF token not found on the login page")
     data = {"csrf": m.group(1), "username": username, "password": password}
     return session.post(base + "/login", data=data)
 
 
 def lab_status(session, base):
-    """Verifica lo stato del laboratorio ('solved', 'notsolved', 'unknown')."""
+    """Check the lab status ('solved', 'notsolved', 'unknown')."""
     home = session.get(base + "/").text
     m = re.search(r"widgetcontainer-lab-status is-(solved|notsolved)", home)
     return m.group(1) if m else "unknown"
