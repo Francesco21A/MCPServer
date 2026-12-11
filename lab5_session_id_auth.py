@@ -165,6 +165,44 @@ def find_tool(tools, keywords, required_params=None, any_of_params=None):
     return best[0]
 
 
+def extract_tool_names(text):
+    """Estrae identificatori snake_case plausibili (nomi di tool) da un testo
+    libero, come il campo 'instructions' restituito da initialize. Serve per i
+    tool volutamente nascosti da tools/list (vedi Lab 3: 'hidden tools are not
+    restricted tools') ma comunque richiamabili per nome con tools/call."""
+    return set(re.findall(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", text or ""))
+
+
+def find_tool_or_hidden(tools, instructions, keywords, required_params=None, any_of_params=None):
+    """Come find_tool, ma se nessun tool esposto da tools/list combacia, prova a
+    individuare un tool nascosto citato nel testo di 'instructions' (initialize),
+    scegliendo tra gli identificatori lì presenti quello con più keyword nel nome.
+    Non può verificare lo schema di un tool nascosto (non è nella lista), quindi
+    il controllo required_params/any_of_params si applica solo ai tool visibili."""
+    try:
+        return find_tool(tools, keywords, required_params, any_of_params)
+    except RuntimeError as exc:
+        hidden_names = extract_tool_names(instructions)
+        visible_names = {t.get("name") for t in tools}
+        candidates = hidden_names - visible_names
+        scored = sorted(
+            candidates,
+            key=lambda n: sum(2 for kw in keywords if kw in n.lower()),
+            reverse=True,
+        )
+        scored = [n for n in scored if any(kw in n.lower() for kw in keywords)]
+        if scored:
+            print(
+                f"    [!] Tool non esposto da tools/list (nascosto): uso '{scored[0]}' "
+                f"trovato nelle instructions di initialize: {instructions!r}"
+            )
+            return scored[0]
+        raise RuntimeError(
+            f"{exc}\n    Nessun nome plausibile nemmeno nelle instructions di "
+            f"initialize ({instructions!r})."
+        ) from exc
+
+
 def list_tools(session, base, api_key, sid):
     """Recupera la lista dei tool provando prima solo la sessione (il modello di
     fiducia di questo lab), poi come fallback sessione+token e solo token, così
@@ -224,7 +262,7 @@ def main():
     web_login(s, base, args.user, args.password)
     api_key = read_api_key(s, base)
 
-    resp, _ = mcp(s, base, rpc_initialize(), auth=api_key)
+    resp, init_parsed = mcp(s, base, rpc_initialize(), auth=api_key)
     my_sid = resp.headers.get("Mcp-Session-Id")
     if my_sid is None:
         print("[!] Il server non ha restituito Mcp-Session-Id.")
@@ -233,20 +271,27 @@ def main():
     print(
         f"    La nostra Mcp-Session-Id: {my_sid}  (numero sequenziale -> prevedibile)"
     )
+    instructions = init_parsed.get("result", {}).get("instructions", "")
+    if instructions:
+        print(f"    instructions di initialize: {instructions!r}")
 
     # Passo 1bis: enumerazione dei tool ed individuazione dinamica di quelli serviti
-    # (account details e delete user), senza nomi hardcoded.
+    # (account details e delete user), senza nomi hardcoded. Un account cliente
+    # normale non vede "delete_user" in tools/list (è un tool riservato allo
+    # staff, nascosto ma non protetto — vedi Lab 3): se non compare tra i tool
+    # visibili, lo si cerca tra i nomi citati nelle instructions di initialize.
     tools = list_tools(s, base, api_key, my_sid)
     print(f"    tool esposti: {[t['name'] for t in tools]}")
     # Il tool "account details" non richiede parametri (restituisce l'identità
     # legata alla sessione corrente), quindi qui si cerca solo per keyword.
     # Keyword tenute specifiche (niente "user"/"me" generici) per non confondersi
     # con il tool di delete, che contiene "user" nel nome.
-    account_tool = find_tool(
-        tools, ["account", "profile", "whoami", "detail", "info"]
+    account_tool = find_tool_or_hidden(
+        tools, instructions, ["account", "profile", "whoami", "detail", "info"]
     )
-    delete_tool = find_tool(
+    delete_tool = find_tool_or_hidden(
         tools,
+        instructions,
         ["delete", "remove", "ban", "user", "account"],
         any_of_params=[["username", "user", "account_id", "id"]],
     )
