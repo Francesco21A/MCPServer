@@ -113,7 +113,7 @@ def main():
     web_login(s, base, "administrator", admin_pw)
     status = lab_status(s, base)
     if status == "solved":
-        print("[+] Administrator login succeeded -> LAB 1 SOLVED")
+        print("[+] Administrator login succeeded -> LAB SOLVED")
     else:
         print(f"[!] Login performed, lab status: {status}")
 

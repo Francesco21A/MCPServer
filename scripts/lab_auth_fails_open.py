@@ -124,7 +124,7 @@ def main():
 
     status = lab_status(s, base)
     if status == "solved":
-        print("[+] carlos deleted -> LAB 4 SOLVED")
+        print("[+] carlos deleted -> LAB SOLVED")
     else:
         print(f"[!] Lab status: {status}")
 
